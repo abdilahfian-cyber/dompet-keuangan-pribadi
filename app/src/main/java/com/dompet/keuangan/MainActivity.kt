@@ -2,7 +2,9 @@ package com.dompet.keuangan
 
 import android.animation.ValueAnimator
 import android.app.AlertDialog
+import android.app.DatePickerDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -62,6 +64,21 @@ class MainActivity : android.app.Activity() {
         Color.rgb(219,39,119), Color.rgb(13,148,136), Color.rgb(202,138,4), Color.rgb(100,116,139)
     )
     private var judul = "Dompet"
+    // filter periode laporan: 0 hari, 1 bulan, 2 tahun, 3 rentang, 4 semua
+    private var repMode = 1
+    private val repCal: Calendar = Calendar.getInstance()
+    private var repFrom = System.currentTimeMillis()
+    private var repTo = System.currentTimeMillis()
+    private var skipStagger = false
+    private val budgetAmt = LinkedHashMap<String, Long>()
+    private val budgetOn = HashSet<String>()
+    private val rpFmt = NumberFormat.getInstance(Locale("id","ID"))
+    private val dShort = SimpleDateFormat("d MMM yyyy", Locale("id","ID"))
+    private val dDay = SimpleDateFormat("d MMM", Locale("id","ID"))
+    private val monShort = SimpleDateFormat("MMM", Locale("id","ID"))
+    private val idMonths = arrayOf("Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember")
+    private class Bk(val label: String, val from: Long, val to: Long)
+    private class BStat(val cat: String, val budget: Long, val spent: Long)
     private var bgBitmap: Bitmap? = null
     private lateinit var aurora: AuroraView
     private val moneyFmt = NumberFormat.getCurrencyInstance(Locale("id","ID"))
@@ -98,7 +115,9 @@ class MainActivity : android.app.Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        load(); recalc()
+        load(); recalc(); loadBudget()
+        val c0 = Calendar.getInstance(); c0.set(Calendar.DAY_OF_MONTH, 1); repFrom = c0.timeInMillis
+        repTo = System.currentTimeMillis()
         container = FrameLayout(this)
         judul = prefs.getString("judul", "Dompet") ?: "Dompet"
         aurora = AuroraView(this)
@@ -136,13 +155,13 @@ class MainActivity : android.app.Activity() {
             val a = JSONArray(s)
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                txs.add(Tx(o.getBoolean("o"), o.getLong("a"), o.getString("c"), o.optString("n", ""), o.getLong("t")))
+                txs.add(Tx(o.getBoolean("o"), o.getLong("a"), normCat(o.getBoolean("o"), o.getString("c")), o.optString("n", ""), o.getLong("t")))
             }
         } else { // migrasi dari versi lama yang hanya menyimpan 3 total
             val now = System.currentTimeMillis()
             val m = prefs.getLong("masuk", 0); val k = prefs.getLong("keluar", 0)
             if (m > 0) txs.add(Tx(false, m, "Saldo awal", "Migrasi data lama", now))
-            if (k > 0) txs.add(Tx(true, k, "Lainnya", "Migrasi data lama", now))
+            if (k > 0) txs.add(Tx(true, k, "Pengeluaran lainnya", "Migrasi data lama", now))
             persist()
         }
     }
@@ -204,7 +223,7 @@ class MainActivity : android.app.Activity() {
         val s = ScrollView(this)
         s.isFillViewport = true
         s.addView(root)
-        if (root is LinearLayout) {
+        if (root is LinearLayout && !skipStagger) {
             for (i in 0 until root.childCount) {
                 val ch = root.getChildAt(i)
                 ch.alpha = 0f; ch.translationY = dp(30).toFloat()
@@ -405,6 +424,7 @@ class MainActivity : android.app.Activity() {
 
         root.addView(menuBtn("Tambah transaksi", R.drawable.ic_add) { showTransaction() }, mlp())
         root.addView(menuBtn("Laporan, ringkasan & kategori", R.drawable.ic_chart) { showReport() }, mlp())
+        root.addView(menuBtn("Budget", R.drawable.ic_budget) { showBudget() }, mlp())
         root.addView(menuBtn("Pengaturan", R.drawable.ic_settings) { showSettings() }, mlp())
         root.addView(menuBtn("Reset data", R.drawable.ic_trash) {
             AlertDialog.Builder(this).setMessage("Hapus semua transaksi?")
@@ -561,10 +581,11 @@ class MainActivity : android.app.Activity() {
         "Hiburan" to arrayOf("nonton","bioskop","game","netflix","spotify","youtube","wisata","liburan","konser","karaoke","rekreasi"),
         "Pendidikan" to arrayOf("buku","kursus","les","spp","ukt","sekolah","kuliah","seminar","pelatihan","alat tulis","fotokopi","print"),
         "Transportasi" to arrayOf("bensin","pertalite","pertamax","solar","bbm","parkir","tol","ojek","gojek","grab","maxim","taksi","bus","kereta","krl","tiket","travel","angkot"),
-        "Tagihan" to arrayOf("listrik","token","pln","pdam","wifi","internet","indihome","pulsa","kuota","paket data","cicilan","kredit","bpjs","asuransi","pajak","sewa","kos","kontrakan","langganan"),
+        "Tagihan & kewajiban" to arrayOf("utang","hutang","denda","iuran","angsuran","listrik","token","pln","pdam","wifi","internet","indihome","pulsa","kuota","paket data","cicilan","kredit","bpjs","asuransi","pajak","sewa","kos","kontrakan","langganan"),
         "Kebutuhan pribadi" to arrayOf("sabun","sampo","shampoo","pasta gigi","odol","skincare","parfum","deodoran","baju","celana","sepatu","sandal","potong rambut","cukur","salon","laundry","kosmetik","pakaian","kebutuhan pribadi","tisu"),
         "Rumah tangga" to arrayOf("gas","elpiji","deterjen","pewangi","sapu","pel","ember","lampu","perabot","renovasi","tukang"),
         "Sosial & donasi" to arrayOf("sedekah","infak","zakat","donasi","sumbangan","kondangan","amplop","arisan","hadiah"),
+        "Tabungan & investasi" to arrayOf("nabung","tabungan","menabung","dana darurat","reksadana","saham","emas"),
         "Belanja" to arrayOf("belanja","supermarket","alfamart","indomaret","minimarket","shopee","tokopedia","lazada","elektronik","online"),
         "Makanan & minuman" to arrayOf("nasi","makan","minum","air mineral","kopi","teh","es","bakso","mie","mi","ayam","soto","sate","roti","snack","jajan","warteg","restoran","cafe","kafe","gofood","grabfood","sarapan","galon","gorengan","lauk","sayur","buah","susu","martabak","pecel","geprek","rawon","kue")
     )
@@ -616,8 +637,8 @@ class MainActivity : android.app.Activity() {
         var manualCat = false  // true jika kategori diketik/diubah sendiri
         var settingCat = false
         var fmtBusy = false
-        val catsOut = (outRules.map { it.first } + "Lainnya").toTypedArray()
-        val catsIn = (inRules.map { it.first } + "Lainnya").toTypedArray()
+        val catsOut = (outRules.map { it.first } + "Pengeluaran lainnya").toTypedArray()
+        val catsIn = (inRules.map { it.first } + "Pemasukan lainnya").toTypedArray()
 
         // dua pilihan timbul
         fun typeCard(label: String, icon: Int): TextView {
@@ -672,12 +693,12 @@ class MainActivity : android.app.Activity() {
             val n = note.text.toString().trim()
             val det = if (n.isEmpty()) null else detect(n, tipe == 1)
             settingCat = true
-            category.setText(det ?: (if (n.isEmpty()) "" else "Lainnya"), false)
+            category.setText(det ?: (if (n.isEmpty()) "" else fallback(tipe == 1)), false)
             settingCat = false
             catHint.text = when {
                 n.isEmpty() -> "Kategori terisi otomatis dari catatan."
                 det != null -> "Terdeteksi otomatis: $det (bisa diubah)"
-                else -> "Belum dikenali, dimasukkan ke Lainnya. Ketik kategori sendiri jika perlu."
+                else -> "Belum dikenali, dimasukkan ke ${fallback(tipe == 1)}. Ketik kategori sendiri jika perlu."
             }
         }
 
@@ -715,10 +736,11 @@ class MainActivity : android.app.Activity() {
             val n = amount.text.toString().filter { it.isDigit() }.toLongOrNull()
             if (tipe < 0) { Toast.makeText(this, "Pilih uang masuk atau uang keluar dulu", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
             if (n == null || n <= 0) { amount.error = "Masukkan nominal"; return@setOnClickListener }
-            val c = category.text.toString().trim().lowercase().replaceFirstChar { it.uppercase() }.ifEmpty { "Lainnya" }
+            val c = category.text.toString().trim().lowercase().replaceFirstChar { it.uppercase() }.ifEmpty { fallback(tipe == 1) }
             txs.add(Tx(tipe == 1, n, c, note.text.toString().trim(), System.currentTimeMillis()))
             persist(); recalc(); showDashboard(forward = false)
             Toast.makeText(this, "Transaksi tersimpan", Toast.LENGTH_SHORT).show()
+            if (tipe == 1) checkBudget(c)
         }
 
         val back = Button(this); back.text = "Batal"; ico(back, R.drawable.ic_close); styleBtn(back)
@@ -727,16 +749,494 @@ class MainActivity : android.app.Activity() {
         show(scrolled(root), true, true)
     }
 
-    // ---------- Laporan: grafik donat per kategori + riwayat ----------
+    // ---------- Helper budget & periode ----------
+    private fun fallback(out: Boolean) = if (out) "Pengeluaran lainnya" else "Pemasukan lainnya"
+
+    private fun normCat(out: Boolean, c: String): String = when (c) {
+        "Tagihan" -> "Tagihan & kewajiban"
+        "Lainnya" -> fallback(out)
+        else -> c
+    }
+
+    private fun fmtRp(v: Long): String = if (v <= 0L) "" else "Rp " + rpFmt.format(v)
+
+    private fun dayStart(c: Calendar) {
+        c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+    }
+
+    private fun monthRange(): LongArray {
+        val c = Calendar.getInstance(); dayStart(c); c.set(Calendar.DAY_OF_MONTH, 1)
+        val a = c.timeInMillis; c.add(Calendar.MONTH, 1)
+        return longArrayOf(a, c.timeInMillis)
+    }
+
+    private fun loadBudget() {
+        val s = prefs.getString("budget", null) ?: return
+        val o = JSONObject(s)
+        val ks = o.keys()
+        while (ks.hasNext()) {
+            val k = ks.next()
+            val e = o.getJSONObject(k)
+            budgetAmt[k] = e.getLong("a")
+            if (e.getBoolean("e")) budgetOn.add(k)
+        }
+    }
+
+    private fun saveBudget() {
+        val o = JSONObject()
+        for ((k, v) in budgetAmt) o.put(k, JSONObject().put("a", v).put("e", budgetOn.contains(k)))
+        prefs.edit().putString("budget", o.toString()).apply()
+    }
+
+    private fun activeBudget(cat: String): Long {
+        val v = budgetAmt[cat] ?: 0L
+        return if (budgetOn.contains(cat) && v > 0L) v else 0L
+    }
+
+    private fun budgetCats(): List<String> {
+        val set = LinkedHashSet<String>()
+        set.addAll(outRules.map { it.first }); set.add("Pengeluaran lainnya")
+        set.addAll(budgetAmt.keys)
+        for (t in txs) if (t.out) set.add(t.cat)
+        return set.toList()
+    }
+
+    private fun statusLabel(spent: Long, budget: Long): String = when {
+        spent <= 0L -> "Belum terpakai"
+        spent < budget * 0.8 -> "Aman"
+        spent < budget -> "Hampir penuh"
+        spent == budget -> "Penuh"
+        else -> "Melebihi budget"
+    }
+
+    private fun statusColor(spent: Long, budget: Long): Int = when {
+        spent >= budget -> Color.rgb(220,38,38)
+        spent >= budget * 0.8 -> Color.rgb(245,158,11)
+        else -> Color.rgb(22,163,74)
+    }
+
+    private fun checkBudget(cat: String) {
+        val bud = activeBudget(cat)
+        if (bud <= 0L) return
+        val r = monthRange()
+        var sp = 0L
+        for (t in txs) if (t.out && t.cat == cat && t.time >= r[0] && t.time < r[1]) sp += t.amount
+        val msg = when {
+            sp > bud -> "Budget $cat melebihi batas: ${money(sp)} dari ${money(bud)}"
+            sp == bud -> "Budget $cat sudah penuh"
+            sp >= bud * 0.8 -> "Budget $cat hampir penuh (${Math.round(sp * 100f / bud)}%)"
+            else -> null
+        }
+        if (msg != null) Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun range(shift: Int): LongArray {
+        val c = repCal.clone() as Calendar
+        dayStart(c)
+        return when (repMode) {
+            0 -> { c.add(Calendar.DAY_OF_MONTH, shift); val a = c.timeInMillis; c.add(Calendar.DAY_OF_MONTH, 1); longArrayOf(a, c.timeInMillis) }
+            1 -> { c.set(Calendar.DAY_OF_MONTH, 1); c.add(Calendar.MONTH, shift); val a = c.timeInMillis; c.add(Calendar.MONTH, 1); longArrayOf(a, c.timeInMillis) }
+            2 -> { c.set(Calendar.DAY_OF_YEAR, 1); c.add(Calendar.YEAR, shift); val a = c.timeInMillis; c.add(Calendar.YEAR, 1); longArrayOf(a, c.timeInMillis) }
+            3 -> {
+                val f = Calendar.getInstance(); f.timeInMillis = minOf(repFrom, repTo); dayStart(f)
+                val t = Calendar.getInstance(); t.timeInMillis = maxOf(repFrom, repTo); dayStart(t); t.add(Calendar.DAY_OF_MONTH, 1)
+                longArrayOf(f.timeInMillis, t.timeInMillis)
+            }
+            else -> longArrayOf(0L, Long.MAX_VALUE)
+        }
+    }
+
+    private fun periodLabel(): String = when (repMode) {
+        0 -> dateLong.format(repCal.time)
+        1 -> idMonths[repCal.get(Calendar.MONTH)] + " " + repCal.get(Calendar.YEAR)
+        2 -> "Tahun " + repCal.get(Calendar.YEAR)
+        3 -> dShort.format(Date(minOf(repFrom, repTo))) + " – " + dShort.format(Date(maxOf(repFrom, repTo)))
+        else -> "Seluruh data"
+    }
+
+    // pembagi sumbu diagram sesuai periode
+    private fun buckets(r: LongArray): List<Bk> {
+        val out = ArrayList<Bk>()
+        val c = Calendar.getInstance()
+        when (repMode) {
+            0 -> {
+                val names = arrayOf("00-06", "06-12", "12-18", "18-24")
+                for (i in 0 until 4) out.add(Bk(names[i], r[0] + i * 21600000L, r[0] + (i + 1) * 21600000L))
+            }
+            1 -> {
+                c.timeInMillis = r[0]
+                val dim = c.getActualMaximum(Calendar.DAY_OF_MONTH)
+                var d = 1
+                while (d <= dim) {
+                    val e = minOf(d + 6, dim)
+                    c.timeInMillis = r[0]; c.add(Calendar.DAY_OF_MONTH, d - 1); val a = c.timeInMillis
+                    c.timeInMillis = r[0]; c.add(Calendar.DAY_OF_MONTH, e)
+                    out.add(Bk("$d-$e", a, c.timeInMillis))
+                    d += 7
+                }
+            }
+            2 -> for (m in 0 until 12) {
+                c.timeInMillis = r[0]; c.add(Calendar.MONTH, m); val a = c.timeInMillis
+                c.add(Calendar.MONTH, 1)
+                out.add(Bk(idMonths[m].take(3), a, c.timeInMillis))
+            }
+            3 -> {
+                val days = Math.max(1L, (r[1] - r[0]) / 86400000L).toInt()
+                val k = minOf(6, days)
+                val seg = (r[1] - r[0]) / k
+                for (i in 0 until k) out.add(Bk(dDay.format(Date(r[0] + seg * i)), r[0] + seg * i, if (i == k - 1) r[1] else r[0] + seg * (i + 1)))
+            }
+            else -> {
+                var lo = Long.MAX_VALUE; var hi = 0L
+                for (t in txs) { if (t.time < lo) lo = t.time; if (t.time > hi) hi = t.time }
+                if (txs.isEmpty()) { lo = System.currentTimeMillis(); hi = lo }
+                c.timeInMillis = lo; c.set(Calendar.DAY_OF_MONTH, 1); dayStart(c)
+                val all = ArrayList<Bk>()
+                while (c.timeInMillis <= hi) {
+                    val a = c.timeInMillis; c.add(Calendar.MONTH, 1)
+                    all.add(Bk(monShort.format(Date(a)), a, c.timeInMillis))
+                }
+                out.addAll(all.takeLast(12))
+            }
+        }
+        return out
+    }
+
+    // budget bulanan diskalakan ke panjang periode
+    private fun budgetScale(r: LongArray): Double = when (repMode) {
+        0 -> { val c = Calendar.getInstance(); c.timeInMillis = r[0]; 1.0 / c.getActualMaximum(Calendar.DAY_OF_MONTH) }
+        1 -> 1.0
+        2 -> 12.0
+        3 -> Math.max(1.0, (r[1] - r[0]) / 86400000.0) / 30.0
+        else -> {
+            var lo = Long.MAX_VALUE; var hi = 0L
+            for (t in txs) { if (t.time < lo) lo = t.time; if (t.time > hi) hi = t.time }
+            if (txs.isEmpty()) 1.0 else {
+                val a = Calendar.getInstance(); a.timeInMillis = lo
+                val b = Calendar.getInstance(); b.timeInMillis = hi
+                Math.max(1, (b.get(Calendar.YEAR) * 12 + b.get(Calendar.MONTH)) - (a.get(Calendar.YEAR) * 12 + a.get(Calendar.MONTH)) + 1).toDouble()
+            }
+        }
+    }
+
+    private fun budgetStats(spent: Map<String, Long>, scale: Double): List<BStat> {
+        val out = ArrayList<BStat>()
+        for (cat in budgetCats()) {
+            val bud = activeBudget(cat)
+            if (bud > 0L) out.add(BStat(cat, maxOf(1L, Math.round(bud * scale)), spent[cat] ?: 0L))
+        }
+        return out
+    }
+
+    private fun chip(t: String, sel: Boolean): TextView {
+        val c = tv(t, 13f, true)
+        c.gravity = Gravity.CENTER
+        c.setPadding(dp(4), dp(8), dp(4), dp(8))
+        val g = GradientDrawable(); g.cornerRadius = dp(16).toFloat()
+        g.setColor(if (sel) Color.rgb(79,70,229) else Color.rgb(241,245,249))
+        c.background = g
+        c.setTextColor(if (sel) Color.WHITE else Color.rgb(71,85,105))
+        return c
+    }
+
+    private fun chipLp(): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(0, -2, 1f)
+        p.setMargins(dp(3), dp(6), dp(3), 0)
+        return p
+    }
+
+    private fun pickDate(initial: Long, onPick: (Long) -> Unit) {
+        val c = Calendar.getInstance(); c.timeInMillis = initial
+        DatePickerDialog(this, { _, y, m, d ->
+            val x = Calendar.getInstance(); x.set(y, m, d, 12, 0, 0)
+            onPick(x.timeInMillis)
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
+    }
+
+    private fun pickPeriod() {
+        if (repMode == 0) { pickDate(repCal.timeInMillis) { repCal.timeInMillis = it; refreshReport() }; return }
+        val withMonth = repMode == 1
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER
+        row.setPadding(dp(16), dp(16), dp(16), dp(8))
+        val mp = NumberPicker(this); mp.minValue = 0; mp.maxValue = 11; mp.displayedValues = idMonths
+        mp.value = repCal.get(Calendar.MONTH)
+        val yp = NumberPicker(this); yp.minValue = 2000; yp.maxValue = 2100; yp.value = repCal.get(Calendar.YEAR)
+        if (withMonth) row.addView(mp)
+        row.addView(yp)
+        AlertDialog.Builder(this).setTitle(if (withMonth) "Pilih bulan dan tahun" else "Pilih tahun").setView(row)
+            .setPositiveButton("Pilih") { _, _ ->
+                repCal.set(Calendar.DAY_OF_MONTH, 1)
+                repCal.set(Calendar.YEAR, yp.value)
+                if (withMonth) repCal.set(Calendar.MONTH, mp.value)
+                refreshReport()
+            }.setNegativeButton("Batal", null).show()
+    }
+
+    private fun refreshReport() {
+        skipStagger = true
+        showReport(animate = false)
+        skipStagger = false
+    }
+
+    private fun periodCard(): LinearLayout {
+        val grey = Color.rgb(100,116,139)
+        val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(14), dp(12), dp(14), dp(12))
+        card.background = glass(22); card.elevation = dp(3).toFloat()
+        card.addView(tv("Periode laporan", 17f, true))
+        val chips = LinearLayout(this); chips.orientation = LinearLayout.HORIZONTAL
+        val names = arrayOf("Hari", "Bulan", "Tahun", "Rentang", "Semua")
+        for (i in names.indices) {
+            val c = chip(names[i], i == repMode)
+            c.setOnClickListener { repMode = i; refreshReport() }
+            chips.addView(c, chipLp())
+        }
+        card.addView(chips)
+        when (repMode) {
+            0, 1, 2 -> {
+                val unit = if (repMode == 0) Calendar.DAY_OF_MONTH else if (repMode == 1) Calendar.MONTH else Calendar.YEAR
+                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+                val prev = chip("‹", false); val next = chip("›", false)
+                prev.textSize = 20f; next.textSize = 20f
+                val mid = tv(periodLabel() + " ▾", 15f, true); mid.gravity = Gravity.CENTER
+                prev.setOnClickListener { repCal.add(unit, -1); refreshReport() }
+                next.setOnClickListener { repCal.add(unit, 1); refreshReport() }
+                mid.setOnClickListener { pickPeriod() }
+                row.addView(prev, LinearLayout.LayoutParams(dp(48), -2))
+                row.addView(mid, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(next, LinearLayout.LayoutParams(dp(48), -2))
+                val rp = LinearLayout.LayoutParams(-1, -2); rp.topMargin = dp(8)
+                card.addView(row, rp)
+                val h = tv("Ketuk nama periode untuk memilih langsung.", 11f); h.setTextColor(grey)
+                card.addView(h)
+            }
+            3 -> {
+                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+                val f = chip("Dari: " + dShort.format(Date(repFrom)), false)
+                val t = chip("Sampai: " + dShort.format(Date(repTo)), false)
+                f.setOnClickListener { pickDate(repFrom) { repFrom = it; refreshReport() } }
+                t.setOnClickListener { pickDate(repTo) { repTo = it; refreshReport() } }
+                row.addView(f, chipLp()); row.addView(t, chipLp())
+                card.addView(row)
+            }
+            else -> {
+                val h = tv("Menampilkan seluruh data tanpa batas tanggal.", 13f); h.setTextColor(grey)
+                card.addView(h)
+            }
+        }
+        return card
+    }
+
+    private fun budgetCard(name: String, budget: Long, spent: Long, color: Int): LinearLayout {
+        val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(16), dp(12), dp(16), dp(12)); card.background = glass(20); card.elevation = dp(2).toFloat()
+        val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
+        val dot = tv("●", 14f); dot.setTextColor(color); dot.setPadding(0, 0, dp(8), 0)
+        val sc = statusColor(spent, budget)
+        val st = tv(statusLabel(spent, budget), 13f, true); st.setTextColor(sc)
+        top.addView(dot); top.addView(tv(name, 16f, true), LinearLayout.LayoutParams(0, -2, 1f)); top.addView(st)
+        card.addView(top)
+        val bar = BarMeter(this); bar.set(spent.toFloat() / budget, sc)
+        val bp = LinearLayout.LayoutParams(-1, dp(10)); bp.topMargin = dp(4); bp.bottomMargin = dp(4)
+        card.addView(bar, bp)
+        card.addView(tv("Terpakai ${money(spent)} dari ${money(budget)} (${Math.round(spent * 100f / budget)}%)", 13f))
+        val rest = budget - spent
+        val d = tv(if (rest > 0L) "Sisa ${money(rest)}" else if (rest == 0L) "Budget penuh (100%)" else "Melebihi ${money(-rest)}", 13f, true)
+        d.setTextColor(sc)
+        card.addView(d)
+        return card
+    }
+
+    private fun addBudgetStatus(root: LinearLayout, stats: List<BStat>, spent: Map<String, Long>, scale: Double) {
+        val grey = Color.rgb(100,116,139)
+        val head = tv("Status budget", 19f, true); head.setPadding(0, dp(16), 0, 8)
+        root.addView(head)
+        if (stats.isEmpty()) {
+            val t = tv("Belum ada budget aktif. Atur di menu Budget agar statusnya tampil di sini.", 13f); t.setTextColor(grey)
+            root.addView(t)
+            root.addView(menuBtn("Atur budget", R.drawable.ic_budget) { showBudget() }, mlp())
+            return
+        }
+        if (abs(scale - 1.0) > 0.001) {
+            val n = tv("Budget bulanan disesuaikan dengan periode (× ${"%.2f".format(scale)}).", 12f); n.setTextColor(grey)
+            root.addView(n)
+        }
+        var tb = 0L; var ts = 0L
+        for (x in stats) { tb += x.budget; ts += x.spent }
+        root.addView(budgetCard("Total semua budget", tb, ts, Color.rgb(79,70,229)), mlp())
+        for ((i, x) in stats.withIndex()) root.addView(budgetCard(x.cat, x.budget, x.spent, palette[i % palette.size]), mlp())
+        val unb = spent.filter { (k, _) -> activeBudget(k) <= 0L }.keys
+        if (unb.isNotEmpty()) {
+            val n = tv("Belum dianggarkan: ${unb.joinToString(", ")}", 12f); n.setTextColor(grey)
+            root.addView(n)
+        }
+    }
+
+    // ---------- Budget ----------
+    private fun showBudget(forward: Boolean = true, animate: Boolean = true) {
+        onDashboard = false
+        val root = page()
+        val grey = Color.rgb(100,116,139)
+        root.addView(tv("Budget bulanan", 26f, true))
+        val mr = monthRange()
+        val spent = LinkedHashMap<String, Long>()
+        for (t in txs) if (t.out && t.time >= mr[0] && t.time < mr[1]) spent[t.cat] = (spent[t.cat] ?: 0L) + t.amount
+
+        val sum = LinearLayout(this); sum.orientation = LinearLayout.VERTICAL
+        sum.setPadding(dp(16), dp(12), dp(16), dp(12)); sum.background = glass(24); sum.elevation = dp(3).toFloat()
+        sum.addView(tv("Ringkasan bulan ini", 17f, true))
+        val sumTxt = tv("", 14f)
+        val sumBar = BarMeter(this)
+        sum.addView(sumTxt)
+        val sbp = LinearLayout.LayoutParams(-1, dp(12)); sbp.topMargin = dp(4); sbp.bottomMargin = dp(8)
+        sum.addView(sumBar, sbp)
+        val tools = LinearLayout(this); tools.orientation = LinearLayout.HORIZONTAL
+        val cSug = chip("Saran otomatis", false); val cClr = chip("Hapus semua", false)
+        tools.addView(cSug, chipLp()); tools.addView(cClr, chipLp())
+        sum.addView(tools)
+        val note = tv("Atur dengan kolom angka, penggeser, atau tombol cepat. Perubahan tersimpan otomatis.", 11f)
+        note.setTextColor(grey)
+        sum.addView(note)
+        root.addView(sum, mlp())
+
+        fun refreshSummary() {
+            var tb = 0L; var ts = 0L
+            for (cat in budgetCats()) { val bud = activeBudget(cat); if (bud > 0L) { tb += bud; ts += spent[cat] ?: 0L } }
+            sumTxt.text = if (tb == 0L) "Belum ada budget aktif. Atur per kategori di bawah."
+                else "Total budget ${money(tb)} • terpakai ${money(ts)} (${Math.round(ts * 100f / tb)}%)"
+            sumBar.set(if (tb > 0L) ts.toFloat() / tb else 0f, if (tb > 0L) statusColor(ts, tb) else Color.rgb(22,163,74))
+        }
+
+        cSug.setOnClickListener {
+            val c = Calendar.getInstance(); dayStart(c); c.set(Calendar.DAY_OF_MONTH, 1)
+            val end = c.timeInMillis; c.add(Calendar.MONTH, -3); val start = c.timeInMillis
+            val tot = LinkedHashMap<String, Long>()
+            for (t in txs) if (t.out && t.time >= start && t.time < end) tot[t.cat] = (tot[t.cat] ?: 0L) + t.amount
+            val src = if (tot.isEmpty()) spent else tot
+            val div = if (tot.isEmpty()) 1.0 else 3.0
+            if (src.isEmpty()) { Toast.makeText(this, "Belum ada data pengeluaran untuk dijadikan saran", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+            for ((k, v) in src) {
+                val rounded = (Math.ceil(v / div * 1.1 / 50000.0) * 50000.0).toLong()
+                if (rounded > 0L) { budgetAmt[k] = rounded; budgetOn.add(k) }
+            }
+            saveBudget()
+            skipStagger = true; showBudget(animate = false); skipStagger = false
+            Toast.makeText(this, "Saran dibuat dari rata-rata pengeluaran plus 10%", Toast.LENGTH_SHORT).show()
+        }
+        cClr.setOnClickListener {
+            AlertDialog.Builder(this).setMessage("Hapus semua pengaturan budget?")
+                .setPositiveButton("Hapus") { _, _ ->
+                    budgetAmt.clear(); budgetOn.clear(); saveBudget()
+                    skipStagger = true; showBudget(animate = false); skipStagger = false
+                }.setNegativeButton("Batal", null).show()
+        }
+
+        for ((idx, cat) in budgetCats().withIndex()) {
+            val color = palette[idx % palette.size]
+            val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+            card.setPadding(dp(16), dp(12), dp(16), dp(12)); card.background = glass(22); card.elevation = dp(2).toFloat()
+            val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
+            val dot = tv("●", 14f); dot.setTextColor(color); dot.setPadding(0, 0, dp(8), 0)
+            val sw = Switch(this); sw.isChecked = budgetOn.contains(cat)
+            top.addView(dot); top.addView(tv(cat, 16f, true), LinearLayout.LayoutParams(0, -2, 1f)); top.addView(sw)
+            card.addView(top)
+
+            val et = EditText(this); et.hint = "Budget per bulan, contoh: Rp 1.000.000"
+            et.keyListener = DigitsKeyListener.getInstance("0123456789.Rp ")
+            et.setText(fmtRp(budgetAmt[cat] ?: 0L))
+            card.addView(et)
+            val sb = SeekBar(this); sb.max = 200
+            sb.progress = ((budgetAmt[cat] ?: 0L) / 50000L).toInt().coerceAtMost(200)
+            sb.progressTintList = ColorStateList.valueOf(color); sb.thumbTintList = ColorStateList.valueOf(color)
+            card.addView(sb)
+            val info = tv("", 12f)
+
+            fun refreshInfo() {
+                val bud = budgetAmt[cat] ?: 0L; val sp = spent[cat] ?: 0L
+                if (bud <= 0L) { info.text = "Terpakai bulan ini: ${money(sp)} • belum ada budget"; info.setTextColor(grey) }
+                else {
+                    info.text = "Terpakai bulan ini: ${money(sp)} (${Math.round(sp * 100f / bud)}%) • ${statusLabel(sp, bud)}"
+                    info.setTextColor(statusColor(sp, bud))
+                }
+            }
+
+            var busy = false
+            et.addTextChangedListener(watcher { e ->
+                if (!busy) {
+                    busy = true
+                    val v = e.toString().filter { it.isDigit() }.take(11).toLongOrNull() ?: 0L
+                    val txt = fmtRp(v)
+                    if (e.toString() != txt) e.replace(0, e.length, txt)
+                    et.setSelection(et.text.length)
+                    budgetAmt[cat] = v
+                    if (v > 0L && !sw.isChecked) sw.isChecked = true
+                    val p = (v / 50000L).toInt().coerceAtMost(200)
+                    if (sb.progress != p) sb.progress = p
+                    saveBudget(); refreshInfo(); refreshSummary()
+                    busy = false
+                }
+            })
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) et.setText(fmtRp(p * 50000L)) }
+                override fun onStartTrackingTouch(s: SeekBar?) { s?.parent?.requestDisallowInterceptTouchEvent(true) }
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+            sw.setOnCheckedChangeListener { _, on ->
+                if (on) budgetOn.add(cat) else budgetOn.remove(cat)
+                saveBudget(); refreshSummary()
+            }
+
+            val chips = LinearLayout(this); chips.orientation = LinearLayout.HORIZONTAL
+            for ((label, add) in arrayOf("+50rb" to 50000L, "+100rb" to 100000L, "+500rb" to 500000L, "Kosongkan" to -1L)) {
+                val c = chip(label, false)
+                c.setOnClickListener { et.setText(fmtRp(if (add < 0L) 0L else (budgetAmt[cat] ?: 0L) + add)) }
+                chips.addView(c, chipLp())
+            }
+            card.addView(chips)
+            card.addView(info)
+            refreshInfo()
+            root.addView(card, mlp())
+        }
+        refreshSummary()
+
+        val back = Button(this); back.text = "Kembali"; ico(back, R.drawable.ic_back); styleBtn(back)
+        back.setOnClickListener { showDashboard(forward = false) }
+        root.addView(back, mlp())
+        show(scrolled(root), forward, animate)
+    }
+
+    // ---------- Laporan: periode, diagram, kategori, status budget, riwayat ----------
     private fun showReport(forward: Boolean = true, animate: Boolean = true) {
         onDashboard = false
         val root = page()
-        root.addView(tv("Laporan & kategori",26f,true))
-        val mo = monthly()
-        root.addView(tv("Ringkasan 6 bulan terakhir",16f,true))
+        val grey = Color.rgb(100,116,139)
+        root.addView(tv("Laporan & kategori", 26f, true))
+        root.addView(periodCard(), mlp())
+
+        val r = range(0)
+        val fl = txs.filter { it.time >= r[0] && it.time < r[1] }
+        var pin = 0L; var pout = 0L
+        val spentMap = LinkedHashMap<String, Long>()
+        for (t in fl) { if (t.out) { pout += t.amount; spentMap[t.cat] = (spentMap[t.cat] ?: 0L) + t.amount } else pin += t.amount }
+        val scale = budgetScale(r)
+        val stats = budgetStats(spentMap, scale)
+        val prevOut: Long? = if (repMode in 0..2) {
+            val p = range(-1)
+            txs.filter { it.out && it.time >= p[0] && it.time < p[1] }.sumOf { it.amount }
+        } else null
+
+        val sumLine = tv("${periodLabel()}  •  Masuk ${money(pin)}  •  Keluar ${money(pout)}", 13f); sumLine.setTextColor(grey)
+        root.addView(sumLine)
+
+        root.addView(tv("Diagram ${periodLabel()}", 16f, true))
+        val bk = buckets(r)
+        val bi = LongArray(bk.size); val bo = LongArray(bk.size)
+        for (t in fl) for (i in bk.indices) {
+            if (t.time >= bk[i].from && t.time < bk[i].to) { if (t.out) bo[i] += t.amount else bi[i] += t.amount; break }
+        }
         val bars = BarChart3D(this)
         bars.background = solid(Color.WHITE, 22); bars.elevation = dp(4).toFloat()
-        bars.setData(Array(mo.size) { mo[it].label }, LongArray(mo.size) { mo[it].inc }, LongArray(mo.size) { mo[it].out })
+        bars.setData(Array(bk.size) { bk[it].label }, bi, bo)
         root.addView(bars, LinearLayout.LayoutParams(-1, dp(260)))
         root.addView(tv("Geser diagram dengan jari untuk memutar 360°", 12f))
         val lg = LinearLayout(this); lg.orientation = LinearLayout.HORIZONTAL; lg.gravity = Gravity.CENTER_HORIZONTAL
@@ -744,90 +1244,84 @@ class MainActivity : android.app.Activity() {
         val l2 = tv("●  Keluar", 13f); l2.setTextColor(Color.rgb(220,38,38))
         lg.addView(l1); lg.addView(l2)
         root.addView(lg)
-        val ex = tv("Penjelasan ringkasan\n\n" + explain(mo), 14f)
+
+        val over = ArrayList<String>()
+        for (x in stats) if (x.spent > x.budget) over.add(x.cat)
+        val ex = tv("Penjelasan ringkasan\n\n" + explain(fl, pin, pout, prevOut, over), 14f)
         ex.setPadding(dp(14), dp(12), dp(14), dp(12)); ex.background = solid(Color.rgb(255,251,235), 16)
         val ep = LinearLayout.LayoutParams(-1, -2); ep.topMargin = dp(8)
         root.addView(ex, ep)
+
         val h2 = tv("Pengeluaran per kategori", 16f, true); h2.setPadding(0, dp(16), 0, 8)
         root.addView(h2)
-
-        val sums = LinkedHashMap<String, Long>()
-        for (t in txs) if (t.out) sums[t.cat] = (sums[t.cat] ?: 0L) + t.amount
-        val sorted = sums.entries.sortedByDescending { it.value }
-
+        val sorted = spentMap.entries.sortedByDescending { it.value }
         val donut = DonutChart(this)
         donut.setData(FloatArray(sorted.size) { sorted[it].value.toFloat() },
                       IntArray(sorted.size) { palette[it % palette.size] })
         val lp = LinearLayout.LayoutParams(dp(210), dp(210))
         lp.gravity = Gravity.CENTER_HORIZONTAL; lp.topMargin = dp(8); lp.bottomMargin = dp(8)
         root.addView(donut, lp)
-
         for ((i, e) in sorted.withIndex()) {
             val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            val dot = tv("●", 16f); dot.setTextColor(palette[i % palette.size]); dot.setPadding(0,8,dp(8),8)
-            val pct = Math.round(e.value * 100f / keluar)
+            val dot = tv("●", 16f); dot.setTextColor(palette[i % palette.size]); dot.setPadding(0, 8, dp(8), 8)
+            val pct = Math.round(e.value * 100f / pout)
             row.addView(dot)
             row.addView(tv(e.key, 16f), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(tv("$pct% • ${money(e.value)}", 14f))
             root.addView(row)
         }
 
+        addBudgetStatus(root, stats, spentMap, scale)
+
         val head = tv("Riwayat transaksi", 19f, true); head.setPadding(0, dp(16), 0, 8)
         root.addView(head)
-        if (txs.isEmpty()) root.addView(tv("Belum ada transaksi.", 14f))
-        else root.addView(tv("Tahan lama pada transaksi untuk menghapus.", 12f))
-        for (t in txs.asReversed()) root.addView(txRow(t))
+        if (fl.isEmpty()) root.addView(tv("Belum ada transaksi pada periode ini.", 14f))
+        else {
+            root.addView(tv("Tahan lama pada transaksi untuk menghapus.", 12f))
+            if (fl.size > 100) root.addView(tv("Menampilkan 100 transaksi terbaru dari ${fl.size}.", 12f))
+        }
+        for (t in fl.asReversed().take(100)) root.addView(txRow(t))
 
-        val back=Button(this); back.text="Kembali"; ico(back, R.drawable.ic_back); styleBtn(back); back.setOnClickListener { showDashboard(forward = false) }
+        val back=Button(this); back.text="Kembali"; ico(back, R.drawable.ic_back); styleBtn(back)
+        back.setOnClickListener { showDashboard(forward = false) }
         root.addView(back, mlp())
         show(scrolled(root), forward, animate)
     }
 
-    private fun monthly(): List<Mo> {
-        val names = arrayOf("Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des")
-        val cal = Calendar.getInstance()
-        val nowIdx = cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH)
-        val inc = LongArray(6); val out = LongArray(6)
-        for (t in txs) {
-            cal.timeInMillis = t.time
-            val b = 5 - (nowIdx - (cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH)))
-            if (b in 0..5) { if (t.out) out[b] += t.amount else inc[b] += t.amount }
-        }
-        return List(6) { Mo(names[(nowIdx - 5 + it) % 12], inc[it], out[it]) }
-    }
-
-    // Penjelasan otomatis dari hasil ringkasan
-    private fun explain(mo: List<Mo>): String {
-        if (txs.isEmpty()) return "Belum ada transaksi. Catat pemasukan dan pengeluaran pertama Anda untuk melihat ringkasan."
+    // Penjelasan otomatis dari hasil periode yang dipilih
+    private fun explain(fl: List<Tx>, pin: Long, pout: Long, prevOut: Long?, over: List<String>): String {
+        if (fl.isEmpty()) return "Belum ada transaksi pada periode ini. Ubah periode atau catat transaksi baru."
         val sb = StringBuilder()
-        if (masuk > 0) {
-            val r = Math.round(keluar * 100f / masuk)
+        if (pin > 0L) {
+            val r = Math.round(pout * 100f / pin)
             val nilai = when {
                 r <= 50 -> "sangat sehat"
                 r <= 80 -> "cukup sehat"
                 r <= 100 -> "mendekati batas, perlu dikendalikan"
                 else -> "melebihi pemasukan (defisit)"
             }
-            sb.append("• Pengeluaran mencapai $r% dari total pemasukan: kondisi $nilai.\n")
+            sb.append("• Pengeluaran mencapai $r% dari pemasukan periode ini: kondisi $nilai.\n")
         } else {
-            sb.append("• Belum ada pemasukan tercatat, rasio pengeluaran belum bisa dihitung.\n")
+            sb.append("• Belum ada pemasukan pada periode ini, rasio pengeluaran belum bisa dihitung.\n")
         }
-        if (saldo >= 0) sb.append("• Sisa dana saat ini ${money(saldo)}.\n")
-        else sb.append("• Saldo negatif ${money(-saldo)}: pengeluaran lebih besar dari pemasukan.\n")
-        val top = txs.filter { it.out }.groupBy { it.cat }.mapValues { e -> e.value.sumOf { it.amount } }.maxByOrNull { it.value }
-        if (top != null && keluar > 0) {
-            val p = Math.round(top.value * 100f / keluar)
+        val sel = pin - pout
+        if (sel >= 0L) sb.append("• Selisih periode ini ${money(sel)} (surplus).\n")
+        else sb.append("• Defisit ${money(-sel)} pada periode ini: pengeluaran lebih besar dari pemasukan.\n")
+        val top = fl.filter { it.out }.groupBy { it.cat }.mapValues { e -> e.value.sumOf { it.amount } }.maxByOrNull { it.value }
+        if (top != null && pout > 0L) {
+            val p = Math.round(top.value * 100f / pout)
             sb.append("• Pengeluaran terbesar: ${top.key} ($p% dari total pengeluaran, ${money(top.value)})")
             if (p >= 40) sb.append(". Porsinya dominan, cek apakah bisa dihemat.\n") else sb.append(".\n")
         }
-        val cur = mo[5].out; val prev = mo[4].out
-        if (prev > 0) {
-            val ch = Math.round((cur - prev) * 100f / prev)
-            if (ch > 0) sb.append("• Pengeluaran bulan ini naik $ch% dibanding bulan lalu.\n")
-            else if (ch < 0) sb.append("• Pengeluaran bulan ini turun ${-ch}% dibanding bulan lalu.\n")
-            else sb.append("• Pengeluaran bulan ini sama dengan bulan lalu.\n")
+        if (prevOut != null && prevOut > 0L) {
+            val name = when (repMode) { 0 -> "hari sebelumnya"; 1 -> "bulan lalu"; else -> "tahun lalu" }
+            val ch = Math.round((pout - prevOut) * 100f / prevOut)
+            if (ch > 0) sb.append("• Pengeluaran naik $ch% dibanding $name.\n")
+            else if (ch < 0) sb.append("• Pengeluaran turun ${-ch}% dibanding $name.\n")
+            else sb.append("• Pengeluaran sama dengan $name.\n")
         }
+        if (over.isNotEmpty()) sb.append("• Budget terlampaui: ${over.joinToString(", ")}.\n")
         return sb.toString().trim()
     }
 
@@ -1019,11 +1513,11 @@ private class BarChart3D(ctx: Context) : AnimatedView(ctx) {
     private var tCx = 0f
     private var tCyc = 0f
     private var tS = 1f
-    private val px = FloatArray(112)
-    private val py = FloatArray(112)
-    private val pz = FloatArray(112)
-    private val keys = FloatArray(72)
-    private val order = IntArray(72)
+    private val px = FloatArray(208)
+    private val py = FloatArray(208)
+    private val pz = FloatArray(208)
+    private val keys = FloatArray(144)
+    private val order = IntArray(144)
     private val nz = FloatArray(6)
     private val shade = FloatArray(6)
     private val faceIdx = arrayOf(
@@ -1100,7 +1594,8 @@ private class BarChart3D(ctx: Context) : AnimatedView(ctx) {
         val rp = Math.toRadians(pitch.toDouble()).toFloat()
         tCy = cos(ry); tSy = sin(ry); tCp = cos(rp); tSp = sin(rp)
         tCx = width / 2f; tCyc = height / 2f
-        tS = minOf(width / 8.6f, height / 6.6f)
+        tS = minOf(width / (n * 1.1f + 2f), height / 6.6f)
+        txt.textSize = (if (n > 8) 10f else 12f) * d
 
         // normal tiap sisi setelah diputar + pencahayaan
         for (f in 0 until 6) {
@@ -1113,12 +1608,13 @@ private class BarChart3D(ctx: Context) : AnimatedView(ctx) {
         }
 
         // lantai dan label bulan
+        val fb = 2 * n * 8
         val fw = n * 1.1f / 2f + 0.3f
-        proj(96, -fw, -1.4f, -1.5f); proj(97, fw, -1.4f, -1.5f)
-        proj(98, fw, -1.4f, 1.5f); proj(99, -fw, -1.4f, 1.5f)
-        for (k in 0 until n) proj(100 + k, (k - (n - 1) / 2f) * 1.1f, -1.4f, -1.7f)
+        proj(fb, -fw, -1.4f, -1.5f); proj(fb + 1, fw, -1.4f, -1.5f)
+        proj(fb + 2, fw, -1.4f, 1.5f); proj(fb + 3, -fw, -1.4f, 1.5f)
+        for (k in 0 until n) proj(fb + 4 + k, (k - (n - 1) / 2f) * 1.1f, -1.4f, -1.7f)
         path.reset()
-        path.moveTo(px[96], py[96]); path.lineTo(px[97], py[97]); path.lineTo(px[98], py[98]); path.lineTo(px[99], py[99])
+        path.moveTo(px[fb], py[fb]); path.lineTo(px[fb + 1], py[fb + 1]); path.lineTo(px[fb + 2], py[fb + 2]); path.lineTo(px[fb + 3], py[fb + 3])
         path.close()
         c.drawPath(path, floorP)
 
@@ -1175,7 +1671,7 @@ private class BarChart3D(ctx: Context) : AnimatedView(ctx) {
             fill.color = Color.rgb((Color.red(col) * sh).toInt(), (Color.green(col) * sh).toInt(), (Color.blue(col) * sh).toInt())
             c.drawPath(path, fill)
         }
-        for (k in 0 until n) c.drawText(labels[k], px[100 + k], py[100 + k], txt)
+        for (k in 0 until n) c.drawText(labels[k], px[fb + 4 + k], py[fb + 4 + k], txt)
     }
 }
 
@@ -1271,6 +1767,34 @@ private class AuroraView(ctx: Context) : View(ctx) {
             c.translate(cx, cy)
             c.drawCircle(0f, 0f, r, blobs[i])
             c.restore()
+        }
+    }
+}
+
+// Batang meter berbentuk pil, tumbuh dengan animasi saat muncul
+private class BarMeter(ctx: Context) : AnimatedView(ctx) {
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private var ratio = 0f
+
+    init { track.color = Color.rgb(226, 232, 240) }
+
+    fun set(r: Float, color: Int) {
+        ratio = r.coerceIn(0f, 1f)
+        fill.color = color
+        invalidate()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val h = height.toFloat()
+        val rad = h / 2f
+        rect.set(0f, 0f, width.toFloat(), h)
+        c.drawRoundRect(rect, rad, rad, track)
+        val w = width * ratio * progress
+        if (w > 0f) {
+            rect.set(0f, 0f, maxOf(w, h), h)
+            c.drawRoundRect(rect, rad, rad, fill)
         }
     }
 }
