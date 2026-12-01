@@ -79,6 +79,19 @@ class MainActivity : android.app.Activity() {
     private val idMonths = arrayOf("Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember")
     private class Bk(val label: String, val from: Long, val to: Long)
     private class BStat(val cat: String, val budget: Long, val spent: Long)
+    private class Snap(val fl: List<Tx>, val pin: Long, val pout: Long, val spent: LinkedHashMap<String, Long>, val scale: Double, val stats: List<BStat>)
+    private val dAmt = LinkedHashMap<String, Long>()
+    private val dOn = HashSet<String>()
+    private var dirty = false
+    private var budgetRoot: View? = null
+    private val aliases = mapOf(
+        "makanan" to "Makanan & minuman", "makan" to "Makanan & minuman", "minuman" to "Makanan & minuman",
+        "makanan dan minuman" to "Makanan & minuman",
+        "transport" to "Transportasi", "servis" to "Servis kendaraan", "service" to "Servis kendaraan",
+        "tagihan" to "Tagihan & kewajiban", "kewajiban" to "Tagihan & kewajiban", "tagihan dan kewajiban" to "Tagihan & kewajiban",
+        "tabungan" to "Tabungan & investasi", "investasi" to "Tabungan & investasi", "donasi" to "Sosial & donasi",
+        "sedekah" to "Sosial & donasi", "pribadi" to "Kebutuhan pribadi", "rumah" to "Rumah tangga"
+    )
     private var bgBitmap: Bitmap? = null
     private lateinit var aurora: AuroraView
     private val moneyFmt = NumberFormat.getCurrencyInstance(Locale("id","ID"))
@@ -132,7 +145,9 @@ class MainActivity : android.app.Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (!onDashboard) showDashboard(forward = false) else super.onBackPressed()
+        if (current != null && current === budgetRoot) leaveBudget()
+        else if (!onDashboard) showDashboard(forward = false)
+        else super.onBackPressed()
     }
 
     override fun onPause() {
@@ -421,6 +436,7 @@ class MainActivity : android.app.Activity() {
         val rp = LinearLayout.LayoutParams(dp(180), dp(180)); rp.gravity = Gravity.CENTER_HORIZONTAL; rp.topMargin = dp(8)
         sum.addView(ring, rp)
         root.addView(sum, mlp())
+        root.addView(budgetGlance(snapshot(monthRange(), 1.0)), mlp())
 
         root.addView(menuBtn("Tambah transaksi", R.drawable.ic_add) { showTransaction() }, mlp())
         root.addView(menuBtn("Laporan, ringkasan & kategori", R.drawable.ic_chart) { showReport() }, mlp())
@@ -736,7 +752,7 @@ class MainActivity : android.app.Activity() {
             val n = amount.text.toString().filter { it.isDigit() }.toLongOrNull()
             if (tipe < 0) { Toast.makeText(this, "Pilih uang masuk atau uang keluar dulu", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
             if (n == null || n <= 0) { amount.error = "Masukkan nominal"; return@setOnClickListener }
-            val c = category.text.toString().trim().lowercase().replaceFirstChar { it.uppercase() }.ifEmpty { fallback(tipe == 1) }
+            val c = canon(tipe == 1, category.text.toString())
             txs.add(Tx(tipe == 1, n, c, note.text.toString().trim(), System.currentTimeMillis()))
             persist(); recalc(); showDashboard(forward = false)
             Toast.makeText(this, "Transaksi tersimpan", Toast.LENGTH_SHORT).show()
@@ -752,10 +768,17 @@ class MainActivity : android.app.Activity() {
     // ---------- Helper budget & periode ----------
     private fun fallback(out: Boolean) = if (out) "Pengeluaran lainnya" else "Pemasukan lainnya"
 
-    private fun normCat(out: Boolean, c: String): String = when (c) {
-        "Tagihan" -> "Tagihan & kewajiban"
-        "Lainnya" -> fallback(out)
-        else -> c
+    private fun normCat(out: Boolean, c: String): String = canon(out, c)
+
+    // Satu nama baku per kategori supaya transaksi, budget, dan laporan selalu cocok
+    private fun canon(out: Boolean, raw: String): String {
+        val loc = Locale("id","ID")
+        val k = raw.trim().lowercase(loc)
+        if (k.isEmpty() || k == "lainnya" || k == "lain-lain" || k == "lain lain") return fallback(out)
+        if (out) aliases[k]?.let { return it }
+        val names = if (out) outRules.map { it.first } + "Pengeluaran lainnya" else inRules.map { it.first } + "Pemasukan lainnya"
+        for (n in names) if (n.lowercase(loc) == k) return n
+        return raw.trim().lowercase().replaceFirstChar { it.uppercase() }
     }
 
     private fun fmtRp(v: Long): String = if (v <= 0L) "" else "Rp " + rpFmt.format(v)
@@ -775,10 +798,14 @@ class MainActivity : android.app.Activity() {
         val o = JSONObject(s)
         val ks = o.keys()
         while (ks.hasNext()) {
-            val k = ks.next()
-            val e = o.getJSONObject(k)
-            budgetAmt[k] = e.getLong("a")
-            if (e.getBoolean("e")) budgetOn.add(k)
+            val raw = ks.next()
+            val e = o.getJSONObject(raw)
+            val k = canon(true, raw)
+            val a = e.getLong("a")
+            if (a > 0L) {
+                budgetAmt[k] = maxOf(budgetAmt[k] ?: 0L, a)
+                if (e.getBoolean("e")) budgetOn.add(k)
+            }
         }
     }
 
@@ -828,6 +855,65 @@ class MainActivity : android.app.Activity() {
             else -> null
         }
         if (msg != null) Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    // Satu perhitungan untuk Laporan, Budget, dan Dashboard
+    private fun snapshot(r: LongArray, scale: Double): Snap {
+        val fl = txs.filter { it.time >= r[0] && it.time < r[1] }
+        var pin = 0L; var pout = 0L
+        val sp = LinkedHashMap<String, Long>()
+        for (t in fl) {
+            if (t.out) { pout += t.amount; sp[t.cat] = (sp[t.cat] ?: 0L) + t.amount } else pin += t.amount
+        }
+        return Snap(fl, pin, pout, sp, scale, budgetStats(sp, scale))
+    }
+
+    private fun dirtyNow(): Boolean = dAmt != budgetAmt || dOn != budgetOn
+
+    private fun commitBudget(): Int {
+        budgetAmt.clear(); budgetAmt.putAll(dAmt)
+        budgetOn.clear(); budgetOn.addAll(dOn)
+        saveBudget()
+        dirty = false
+        return budgetCats().count { activeBudget(it) > 0L }
+    }
+
+    private fun leaveBudget() {
+        if (!dirty) { showDashboard(forward = false); return }
+        AlertDialog.Builder(this).setTitle("Simpan perubahan budget?")
+            .setMessage("Ada perubahan yang belum disimpan. Simpan agar laporan, ringkasan, dan dashboard ikut diperbarui.")
+            .setPositiveButton("Simpan") { _, _ -> commitBudget(); showDashboard(forward = false) }
+            .setNegativeButton("Buang") { _, _ -> dirty = false; showDashboard(forward = false) }
+            .setNeutralButton("Batal", null).show()
+    }
+
+    private fun budgetGlance(sn: Snap): LinearLayout {
+        val grey = Color.rgb(100,116,139)
+        val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(16), dp(12), dp(16), dp(12)); card.background = glass(24)
+        card.addView(tv("Status budget bulan ini", 17f, true))
+        val st = sn.stats
+        if (st.isEmpty()) {
+            val t = tv("Belum ada budget aktif. Ketuk untuk mengatur budget per kategori.", 13f); t.setTextColor(grey)
+            card.addView(t)
+        } else {
+            var tb = 0L; var ts = 0L
+            for (x in st) { tb += x.budget; ts += x.spent }
+            val bar = BarMeter(this); bar.set(ts.toFloat() / tb, statusColor(ts, tb))
+            val bp = LinearLayout.LayoutParams(-1, dp(12)); bp.topMargin = dp(6); bp.bottomMargin = dp(6)
+            card.addView(bar, bp)
+            card.addView(tv("Terpakai ${money(ts)} dari ${money(tb)} (${Math.round(ts * 100f / tb)}%)", 14f))
+            val over = st.count { it.spent > it.budget }
+            val full = st.count { it.spent == it.budget }
+            val near = st.count { it.spent < it.budget && it.spent >= it.budget * 0.8 }
+            val safe = st.size - over - full - near
+            val line = tv("$over melebihi • $full penuh • $near hampir penuh • $safe aman", 12f)
+            line.setTextColor(if (over > 0) Color.rgb(220,38,38) else if (full + near > 0) Color.rgb(217,119,6) else Color.rgb(22,163,74))
+            card.addView(line)
+        }
+        card.setOnClickListener { showBudget() }
+        make3d(card)
+        return card
     }
 
     private fun range(shift: Int): LongArray {
@@ -1057,10 +1143,10 @@ class MainActivity : android.app.Activity() {
             root.addView(menuBtn("Atur budget", R.drawable.ic_budget) { showBudget() }, mlp())
             return
         }
-        if (abs(scale - 1.0) > 0.001) {
-            val n = tv("Budget bulanan disesuaikan dengan periode (× ${"%.2f".format(scale)}).", 12f); n.setTextColor(grey)
-            root.addView(n)
-        }
+        val sc = tv("Sumber: menu Budget (nilai bulanan) • periode ${periodLabel()}" +
+            (if (abs(scale - 1.0) > 0.001) " • budget disesuaikan × ${"%.2f".format(scale)}" else ""), 12f)
+        sc.setTextColor(grey)
+        root.addView(sc)
         var tb = 0L; var ts = 0L
         for (x in stats) { tb += x.budget; ts += x.spent }
         root.addView(budgetCard("Total semua budget", tb, ts, Color.rgb(79,70,229)), mlp())
@@ -1070,17 +1156,22 @@ class MainActivity : android.app.Activity() {
             val n = tv("Belum dianggarkan: ${unb.joinToString(", ")}", 12f); n.setTextColor(grey)
             root.addView(n)
         }
+        root.addView(menuBtn("Ubah budget", R.drawable.ic_budget) { showBudget() }, mlp())
     }
 
-    // ---------- Budget ----------
-    private fun showBudget(forward: Boolean = true, animate: Boolean = true) {
+    // ---------- Budget: draf + tombol Simpan, tersinkron ke Laporan dan Dashboard ----------
+    private fun showBudget(forward: Boolean = true, animate: Boolean = true, fresh: Boolean = true) {
         onDashboard = false
+        if (fresh) {
+            dAmt.clear(); dAmt.putAll(budgetAmt)
+            dOn.clear(); dOn.addAll(budgetOn)
+            dirty = false
+        }
         val root = page()
+        root.setPadding(dp(16), dp(24), dp(16), dp(110))
         val grey = Color.rgb(100,116,139)
         root.addView(tv("Budget bulanan", 26f, true))
-        val mr = monthRange()
-        val spent = LinkedHashMap<String, Long>()
-        for (t in txs) if (t.out && t.time >= mr[0] && t.time < mr[1]) spent[t.cat] = (spent[t.cat] ?: 0L) + t.amount
+        val spent = snapshot(monthRange(), 1.0).spent
 
         val sum = LinearLayout(this); sum.orientation = LinearLayout.VERTICAL
         sum.setPadding(dp(16), dp(12), dp(16), dp(12)); sum.background = glass(24); sum.elevation = dp(3).toFloat()
@@ -1094,14 +1185,29 @@ class MainActivity : android.app.Activity() {
         val cSug = chip("Saran otomatis", false); val cClr = chip("Hapus semua", false)
         tools.addView(cSug, chipLp()); tools.addView(cClr, chipLp())
         sum.addView(tools)
-        val note = tv("Atur dengan kolom angka, penggeser, atau tombol cepat. Perubahan tersimpan otomatis.", 11f)
+        val note = tv("Ubah angka, penggeser, atau tombol cepat, lalu tekan Simpan budget agar tersinkron ke Laporan, Ringkasan, dan Dashboard.", 11f)
         note.setTextColor(grey)
         sum.addView(note)
         root.addView(sum, mlp())
 
+        val stateTv = tv("", 13f, true)
+        stateTv.setPadding(0, 0, dp(8), 0)
+        val saveBtn = Button(this); saveBtn.text = "Simpan budget"; ico(saveBtn, R.drawable.ic_check)
+        saveBtn.transformationMethod = null; saveBtn.textSize = 16f; saveBtn.setTextColor(Color.WHITE)
+        saveBtn.background = solid(Color.rgb(79,70,229), 18)
+        saveBtn.setPadding(dp(18), dp(10), dp(18), dp(10))
+
+        fun refreshState() {
+            if (dirty) { stateTv.text = "Ada perubahan, belum disimpan"; stateTv.setTextColor(Color.rgb(217,119,6)) }
+            else { stateTv.text = "Tersimpan, sinkron ke laporan"; stateTv.setTextColor(Color.rgb(22,163,74)) }
+        }
+
         fun refreshSummary() {
             var tb = 0L; var ts = 0L
-            for (cat in budgetCats()) { val bud = activeBudget(cat); if (bud > 0L) { tb += bud; ts += spent[cat] ?: 0L } }
+            for (cat in budgetCats()) {
+                val bud = if (dOn.contains(cat)) dAmt[cat] ?: 0L else 0L
+                if (bud > 0L) { tb += bud; ts += spent[cat] ?: 0L }
+            }
             sumTxt.text = if (tb == 0L) "Belum ada budget aktif. Atur per kategori di bawah."
                 else "Total budget ${money(tb)} • terpakai ${money(ts)} (${Math.round(ts * 100f / tb)}%)"
             sumBar.set(if (tb > 0L) ts.toFloat() / tb else 0f, if (tb > 0L) statusColor(ts, tb) else Color.rgb(22,163,74))
@@ -1117,17 +1223,17 @@ class MainActivity : android.app.Activity() {
             if (src.isEmpty()) { Toast.makeText(this, "Belum ada data pengeluaran untuk dijadikan saran", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
             for ((k, v) in src) {
                 val rounded = (Math.ceil(v / div * 1.1 / 50000.0) * 50000.0).toLong()
-                if (rounded > 0L) { budgetAmt[k] = rounded; budgetOn.add(k) }
+                if (rounded > 0L) { dAmt[k] = rounded; dOn.add(k) }
             }
-            saveBudget()
-            skipStagger = true; showBudget(animate = false); skipStagger = false
-            Toast.makeText(this, "Saran dibuat dari rata-rata pengeluaran plus 10%", Toast.LENGTH_SHORT).show()
+            dirty = dirtyNow()
+            skipStagger = true; showBudget(animate = false, fresh = false); skipStagger = false
+            Toast.makeText(this, "Saran masuk ke draf. Tekan Simpan budget untuk menerapkan.", Toast.LENGTH_SHORT).show()
         }
         cClr.setOnClickListener {
-            AlertDialog.Builder(this).setMessage("Hapus semua pengaturan budget?")
-                .setPositiveButton("Hapus") { _, _ ->
-                    budgetAmt.clear(); budgetOn.clear(); saveBudget()
-                    skipStagger = true; showBudget(animate = false); skipStagger = false
+            AlertDialog.Builder(this).setMessage("Kosongkan semua budget di draf ini?")
+                .setPositiveButton("Kosongkan") { _, _ ->
+                    dAmt.clear(); dOn.clear(); dirty = dirtyNow()
+                    skipStagger = true; showBudget(animate = false, fresh = false); skipStagger = false
                 }.setNegativeButton("Batal", null).show()
         }
 
@@ -1137,26 +1243,27 @@ class MainActivity : android.app.Activity() {
             card.setPadding(dp(16), dp(12), dp(16), dp(12)); card.background = glass(22); card.elevation = dp(2).toFloat()
             val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
             val dot = tv("●", 14f); dot.setTextColor(color); dot.setPadding(0, 0, dp(8), 0)
-            val sw = Switch(this); sw.isChecked = budgetOn.contains(cat)
+            val sw = Switch(this); sw.isChecked = dOn.contains(cat)
             top.addView(dot); top.addView(tv(cat, 16f, true), LinearLayout.LayoutParams(0, -2, 1f)); top.addView(sw)
             card.addView(top)
 
             val et = EditText(this); et.hint = "Budget per bulan, contoh: Rp 1.000.000"
             et.keyListener = DigitsKeyListener.getInstance("0123456789.Rp ")
-            et.setText(fmtRp(budgetAmt[cat] ?: 0L))
+            et.setText(fmtRp(dAmt[cat] ?: 0L))
             card.addView(et)
             val sb = SeekBar(this); sb.max = 200
-            sb.progress = ((budgetAmt[cat] ?: 0L) / 50000L).toInt().coerceAtMost(200)
+            sb.progress = ((dAmt[cat] ?: 0L) / 50000L).toInt().coerceAtMost(200)
             sb.progressTintList = ColorStateList.valueOf(color); sb.thumbTintList = ColorStateList.valueOf(color)
             card.addView(sb)
             val info = tv("", 12f)
 
             fun refreshInfo() {
-                val bud = budgetAmt[cat] ?: 0L; val sp = spent[cat] ?: 0L
-                if (bud <= 0L) { info.text = "Terpakai bulan ini: ${money(sp)} • belum ada budget"; info.setTextColor(grey) }
+                val amt = dAmt[cat] ?: 0L; val sp = spent[cat] ?: 0L
+                if (amt <= 0L) { info.text = "Terpakai bulan ini: ${money(sp)} • belum ada budget"; info.setTextColor(grey) }
+                else if (!dOn.contains(cat)) { info.text = "Budget nonaktif • terpakai bulan ini ${money(sp)}"; info.setTextColor(grey) }
                 else {
-                    info.text = "Terpakai bulan ini: ${money(sp)} (${Math.round(sp * 100f / bud)}%) • ${statusLabel(sp, bud)}"
-                    info.setTextColor(statusColor(sp, bud))
+                    info.text = "Terpakai bulan ini: ${money(sp)} (${Math.round(sp * 100f / amt)}%) • ${statusLabel(sp, amt)}"
+                    info.setTextColor(statusColor(sp, amt))
                 }
             }
 
@@ -1168,11 +1275,11 @@ class MainActivity : android.app.Activity() {
                     val txt = fmtRp(v)
                     if (e.toString() != txt) e.replace(0, e.length, txt)
                     et.setSelection(et.text.length)
-                    budgetAmt[cat] = v
+                    if (v > 0L) dAmt[cat] = v else dAmt.remove(cat)
                     if (v > 0L && !sw.isChecked) sw.isChecked = true
                     val p = (v / 50000L).toInt().coerceAtMost(200)
                     if (sb.progress != p) sb.progress = p
-                    saveBudget(); refreshInfo(); refreshSummary()
+                    dirty = dirtyNow(); refreshState(); refreshInfo(); refreshSummary()
                     busy = false
                 }
             })
@@ -1182,14 +1289,14 @@ class MainActivity : android.app.Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
             sw.setOnCheckedChangeListener { _, on ->
-                if (on) budgetOn.add(cat) else budgetOn.remove(cat)
-                saveBudget(); refreshSummary()
+                if (on) dOn.add(cat) else dOn.remove(cat)
+                dirty = dirtyNow(); refreshState(); refreshInfo(); refreshSummary()
             }
 
             val chips = LinearLayout(this); chips.orientation = LinearLayout.HORIZONTAL
             for ((label, add) in arrayOf("+50rb" to 50000L, "+100rb" to 100000L, "+500rb" to 500000L, "Kosongkan" to -1L)) {
                 val c = chip(label, false)
-                c.setOnClickListener { et.setText(fmtRp(if (add < 0L) 0L else (budgetAmt[cat] ?: 0L) + add)) }
+                c.setOnClickListener { et.setText(fmtRp(if (add < 0L) 0L else (dAmt[cat] ?: 0L) + add)) }
                 chips.addView(c, chipLp())
             }
             card.addView(chips)
@@ -1197,12 +1304,34 @@ class MainActivity : android.app.Activity() {
             refreshInfo()
             root.addView(card, mlp())
         }
-        refreshSummary()
 
         val back = Button(this); back.text = "Kembali"; ico(back, R.drawable.ic_back); styleBtn(back)
-        back.setOnClickListener { showDashboard(forward = false) }
+        back.setOnClickListener { leaveBudget() }
         root.addView(back, mlp())
-        show(scrolled(root), forward, animate)
+
+        // bilah Simpan tetap di bawah layar
+        val sv = scrolled(root)
+        val wrap = FrameLayout(this)
+        wrap.addView(sv, FrameLayout.LayoutParams(-1, -1))
+        val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL; bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setPadding(dp(16), dp(10), dp(16), dp(10))
+        bar.setBackgroundColor(Color.argb(246, 255, 255, 255)); bar.elevation = dp(12).toFloat()
+        bar.addView(stateTv, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(saveBtn)
+        wrap.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        budgetRoot = wrap
+        refreshState(); refreshSummary()
+
+        saveBtn.setOnClickListener {
+            if (!dirty) {
+                Toast.makeText(this, "Budget sudah tersimpan dan sinkron dengan laporan", Toast.LENGTH_SHORT).show()
+            } else {
+                val n = commitBudget()
+                refreshState()
+                Toast.makeText(this, "Budget tersimpan ($n kategori aktif). Laporan, ringkasan, dan dashboard ikut diperbarui.", Toast.LENGTH_LONG).show()
+            }
+        }
+        show(wrap, forward, animate)
     }
 
     // ---------- Laporan: periode, diagram, kategori, status budget, riwayat ----------
@@ -1214,12 +1343,9 @@ class MainActivity : android.app.Activity() {
         root.addView(periodCard(), mlp())
 
         val r = range(0)
-        val fl = txs.filter { it.time >= r[0] && it.time < r[1] }
-        var pin = 0L; var pout = 0L
-        val spentMap = LinkedHashMap<String, Long>()
-        for (t in fl) { if (t.out) { pout += t.amount; spentMap[t.cat] = (spentMap[t.cat] ?: 0L) + t.amount } else pin += t.amount }
         val scale = budgetScale(r)
-        val stats = budgetStats(spentMap, scale)
+        val sn = snapshot(r, scale)
+        val fl = sn.fl; val pin = sn.pin; val pout = sn.pout; val spentMap = sn.spent; val stats = sn.stats
         val prevOut: Long? = if (repMode in 0..2) {
             val p = range(-1)
             txs.filter { it.out && it.time >= p[0] && it.time < p[1] }.sumOf { it.amount }
@@ -1245,9 +1371,7 @@ class MainActivity : android.app.Activity() {
         lg.addView(l1); lg.addView(l2)
         root.addView(lg)
 
-        val over = ArrayList<String>()
-        for (x in stats) if (x.spent > x.budget) over.add(x.cat)
-        val ex = tv("Penjelasan ringkasan\n\n" + explain(fl, pin, pout, prevOut, over), 14f)
+        val ex = tv("Penjelasan ringkasan\n\n" + explain(sn, prevOut), 14f)
         ex.setPadding(dp(14), dp(12), dp(14), dp(12)); ex.background = solid(Color.rgb(255,251,235), 16)
         val ep = LinearLayout.LayoutParams(-1, -2); ep.topMargin = dp(8)
         root.addView(ex, ep)
@@ -1289,8 +1413,9 @@ class MainActivity : android.app.Activity() {
         show(scrolled(root), forward, animate)
     }
 
-    // Penjelasan otomatis dari hasil periode yang dipilih
-    private fun explain(fl: List<Tx>, pin: Long, pout: Long, prevOut: Long?, over: List<String>): String {
+    // Penjelasan otomatis: diambil dari snapshot yang sama dengan diagram dan status budget
+    private fun explain(sn: Snap, prevOut: Long?): String {
+        val fl = sn.fl; val pin = sn.pin; val pout = sn.pout
         if (fl.isEmpty()) return "Belum ada transaksi pada periode ini. Ubah periode atau catat transaksi baru."
         val sb = StringBuilder()
         if (pin > 0L) {
@@ -1308,7 +1433,7 @@ class MainActivity : android.app.Activity() {
         val sel = pin - pout
         if (sel >= 0L) sb.append("• Selisih periode ini ${money(sel)} (surplus).\n")
         else sb.append("• Defisit ${money(-sel)} pada periode ini: pengeluaran lebih besar dari pemasukan.\n")
-        val top = fl.filter { it.out }.groupBy { it.cat }.mapValues { e -> e.value.sumOf { it.amount } }.maxByOrNull { it.value }
+        val top = sn.spent.entries.maxByOrNull { it.value }
         if (top != null && pout > 0L) {
             val p = Math.round(top.value * 100f / pout)
             sb.append("• Pengeluaran terbesar: ${top.key} ($p% dari total pengeluaran, ${money(top.value)})")
@@ -1321,7 +1446,24 @@ class MainActivity : android.app.Activity() {
             else if (ch < 0) sb.append("• Pengeluaran turun ${-ch}% dibanding $name.\n")
             else sb.append("• Pengeluaran sama dengan $name.\n")
         }
-        if (over.isNotEmpty()) sb.append("• Budget terlampaui: ${over.joinToString(", ")}.\n")
+        val st = sn.stats
+        if (st.isEmpty()) {
+            sb.append("• Belum ada budget aktif. Atur dan simpan di menu Budget agar status tampil di laporan.\n")
+        } else {
+            var tb = 0L; var ts = 0L
+            for (x in st) { tb += x.budget; ts += x.spent }
+            sb.append("• Budget aktif ${st.size} kategori, total ${money(tb)} untuk periode ini; terpakai ${money(ts)} (${Math.round(ts * 100f / tb)}%).\n")
+            val over = st.filter { it.spent > it.budget }
+            val full = st.filter { it.spent == it.budget }
+            val near = st.filter { it.spent < it.budget && it.spent >= it.budget * 0.8 }
+            if (over.isNotEmpty()) sb.append("• Melebihi budget: " + over.joinToString(", ") { "${it.cat} (+${money(it.spent - it.budget)})" } + ".\n")
+            if (full.isNotEmpty()) sb.append("• Budget penuh: " + full.joinToString(", ") { it.cat } + ".\n")
+            if (near.isNotEmpty()) sb.append("• Hampir penuh (80% ke atas): " + near.joinToString(", ") { "${it.cat} (${Math.round(it.spent * 100f / it.budget)}%)" } + ".\n")
+            if (over.isEmpty() && full.isEmpty() && near.isEmpty()) sb.append("• Semua budget masih aman.\n")
+            val outside = sn.spent.filter { (k, _) -> !st.any { it.cat == k } }
+            val os = outside.values.sum()
+            if (os > 0L) sb.append("• Pengeluaran di luar budget: ${money(os)} (${outside.keys.joinToString(", ")}).\n")
+        }
         return sb.toString().trim()
     }
 
