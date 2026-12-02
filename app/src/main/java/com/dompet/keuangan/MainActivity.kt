@@ -255,6 +255,12 @@ class MainActivity : android.app.Activity() {
         return g
     }
 
+    private fun bg3(a: Int, b: Int, c: Int, r: Int): GradientDrawable {
+        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a, b, c))
+        g.cornerRadius = dp(r).toFloat()
+        return g
+    }
+
     private fun solid(c: Int, r: Int): GradientDrawable {
         val g = GradientDrawable()
         g.setColor(c); g.cornerRadius = dp(r).toFloat()
@@ -364,40 +370,63 @@ class MainActivity : android.app.Activity() {
         })
     }
 
+    // Ubin aksi cepat: ikon berwarna di atas, label di bawah. primary = aksi utama (gradasi merek)
+    private fun quickTile(label: String, icon: Int, primary: Boolean, onClick: () -> Unit): LinearLayout {
+        val t = LinearLayout(this); t.orientation = LinearLayout.VERTICAL; t.gravity = Gravity.CENTER_HORIZONTAL
+        t.setPadding(dp(Ds.s2), dp(Ds.s4), dp(Ds.s2), dp(Ds.s3))
+        t.background = if (primary) bg3(Ds.brand, Ds.violet, Ds.accent, Ds.rMd) else glass(Ds.rMd)
+        val iv = ImageView(this); iv.setImageResource(icon)
+        t.addView(iv, LinearLayout.LayoutParams(dp(30), dp(30)))
+        val l = tv(label, 11f, true)
+        l.gravity = Gravity.CENTER; l.setTextColor(if (primary) Color.WHITE else Ds.ink)
+        l.setPadding(0, dp(Ds.s2), 0, 0)
+        t.addView(l)
+        t.contentDescription = label
+        t.setOnClickListener { onClick() }
+        make3d(t)
+        return t
+    }
+
+    private fun statCard(label: String, color: Int, icon: Int, value: Long): LinearLayout {
+        val c = LinearLayout(this); c.orientation = LinearLayout.VERTICAL
+        c.setPadding(dp(Ds.s4), dp(Ds.s4), dp(Ds.s4), dp(Ds.s4)); c.background = glass(Ds.rMd)
+        val l = tv(label, 12f, true); l.setTextColor(Ds.mute); ico(l, icon)
+        val v = tv("", 17f, true); v.setTextColor(color)
+        countUp(v, value) { money(it) }
+        c.addView(l); c.addView(v)
+        make3d(c)
+        return c
+    }
+
     private fun showDashboard(forward: Boolean = false, animate: Boolean = true) {
         onDashboard = true
         val root = page()
-        val grey = Color.rgb(100,116,139)
 
-        // header: judul di kiri, tanggal dan jam real time di pojok kanan atas
-        val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL
-        head.gravity = Gravity.CENTER_VERTICAL
-        val left = LinearLayout(this); left.orientation = LinearLayout.VERTICAL
-        val h1 = tv(judul, 28f, true)
-        val h2 = tv("${greeting()} • keuangan pribadi", 13f); h2.setTextColor(grey)
-        left.addView(h1); left.addView(h2)
-        head.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+        // 1) spanduk bendera bergerak + logo koin dolar (kiri atas) + jam real time (kanan atas)
+        val flag = FlagHeader(this)
+        flag.setTexts(judul, "${greeting()} • keuangan pribadi")
+        flag.contentDescription = "$judul, aplikasi keuangan pribadi"
+        val headWrap = FrameLayout(this)
+        headWrap.addView(flag, FrameLayout.LayoutParams(-1, dp(96)))
         val clock = LinearLayout(this); clock.orientation = LinearLayout.VERTICAL
-        clock.setPadding(dp(12), dp(8), dp(12), dp(8)); clock.background = glass(16)
-        val ct = tv("", 17f, true); ct.gravity = Gravity.END; ct.setPadding(0, 0, 0, 0)
-        val cd = tv("", 11f); cd.gravity = Gravity.END; cd.setPadding(0, 0, 0, 0); cd.setTextColor(grey)
+        clock.setPadding(dp(Ds.s3), dp(Ds.s2), dp(Ds.s3), dp(Ds.s2)); clock.background = glass(16)
+        val ct = tv("", 16f, true); ct.gravity = Gravity.END; ct.setPadding(0, 0, 0, 0)
+        val cd = tv("", 10f); cd.gravity = Gravity.END; cd.setPadding(0, 0, 0, 0); cd.setTextColor(Ds.mute)
         clock.addView(ct); clock.addView(cd)
-        head.addView(clock)
-        root.addView(head, mlp())
+        val cp = FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL); cp.marginEnd = dp(28)
+        headWrap.addView(clock, cp)
+        root.addView(headWrap, mlp())
         clockTime = ct; clockDate = cd
         clockHandler.removeCallbacks(tick)
         clockHandler.post(tick)
 
-        // kartu saldo utama dengan kilau bergerak dan info waktu update
+        // 2) kartu saldo utama: kilau bergerak + waktu update data
         val hero = ShimmerLayout(this); hero.orientation = LinearLayout.VERTICAL
-        hero.setPadding(dp(20), dp(18), dp(20), dp(18))
-        val hg = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.rgb(79,70,229), Color.rgb(124,58,237), Color.rgb(14,165,233)))
-        hg.cornerRadius = dp(26).toFloat()
-        hero.background = hg
+        hero.setPadding(dp(Ds.s5), dp(Ds.s5), dp(Ds.s5), dp(Ds.s5))
+        hero.background = bg3(Ds.deep, Ds.brand, Ds.accent, Ds.rLg)
         hero.clipToOutline = true; hero.outlineProvider = ViewOutlineProvider.BACKGROUND
-        val hl = tv("Total saldo", 14f); hl.setTextColor(Color.argb(210, 255, 255, 255))
-        val hv = tv("", 32f, true); hv.setTextColor(Color.WHITE)
+        val hl = tv("TOTAL SALDO", 12f, true); hl.letterSpacing = 0.1f; hl.setTextColor(Color.argb(200, 255, 255, 255))
+        val hv = tv("", 34f, true); hv.setTextColor(Color.WHITE)
         countUp(hv, saldo) { money(it) }
         val updRow = LinearLayout(this); updRow.orientation = LinearLayout.HORIZONTAL
         updRow.gravity = Gravity.CENTER_VERTICAL
@@ -406,30 +435,40 @@ class MainActivity : android.app.Activity() {
         val ut = tv("Diperbarui: ${lastUpdate()}", 12f); ut.setTextColor(Color.argb(230, 255, 255, 255)); ut.setPadding(0, 0, 0, 0)
         updRow.addView(dot); updRow.addView(ut)
         hero.addView(hl); hero.addView(hv); hero.addView(updRow)
+        hero.contentDescription = "Total saldo ${money(saldo)}"
         make3d(hero)
         root.addView(hero, mlp())
 
-        val grid = LinearLayout(this); grid.orientation = LinearLayout.HORIZONTAL
-        val income = tv("", 16f, true)
-        val expense = tv("", 16f, true)
-        income.setTextColor(Color.rgb(22,163,74)); expense.setTextColor(Color.rgb(220,38,38))
-        for (v in arrayOf(income, expense)) {
-            v.setPadding(dp(14), dp(16), dp(14), dp(16)); v.background = glass(22); make3d(v)
+        // 3) aksi cepat
+        val tiles = LinearLayout(this); tiles.orientation = LinearLayout.HORIZONTAL
+        val tl = arrayOf(
+            quickTile("Tambah", R.drawable.ic_add, true) { showTransaction() },
+            quickTile("Laporan", R.drawable.ic_chart, false) { showReport() },
+            quickTile("Budget", R.drawable.ic_budget, false) { showBudget() },
+            quickTile("Pengaturan", R.drawable.ic_settings, false) { showSettings() }
+        )
+        for (t in tl) {
+            val p = LinearLayout.LayoutParams(0, -2, 1f); p.setMargins(dp(4), 0, dp(4), 0)
+            tiles.addView(t, p)
         }
-        ico(income, R.drawable.ic_in); ico(expense, R.drawable.ic_out)
-        countUp(income, masuk) { "Masuk\n" + money(it) }
-        countUp(expense, keluar) { "Keluar\n" + money(it) }
+        val tp = LinearLayout.LayoutParams(-1, -2); tp.setMargins(-dp(4), dp(8), -dp(4), dp(8))
+        root.addView(tiles, tp)
+
+        // 4) angka utama masuk dan keluar
+        val grid = LinearLayout(this); grid.orientation = LinearLayout.HORIZONTAL
         val gl = LinearLayout.LayoutParams(0, -2, 1f); gl.rightMargin = dp(6)
         val gr = LinearLayout.LayoutParams(0, -2, 1f); gr.leftMargin = dp(6)
-        grid.addView(income, gl); grid.addView(expense, gr)
+        grid.addView(statCard("Masuk", Ds.good, R.drawable.ic_in, masuk), gl)
+        grid.addView(statCard("Keluar", Ds.bad, R.drawable.ic_out, keluar), gr)
         root.addView(grid, mlp())
 
+        // 5) ringkasan dan status budget
         val sum = LinearLayout(this); sum.orientation = LinearLayout.VERTICAL
-        sum.setPadding(dp(16), dp(12), dp(16), dp(12))
-        sum.background = glass(24); sum.elevation = dp(3).toFloat()
+        sum.setPadding(dp(Ds.s4), dp(Ds.s3), dp(Ds.s4), dp(Ds.s3))
+        sum.background = glass(Ds.rLg); sum.elevation = dp(3).toFloat()
         sum.addView(tv("Ringkasan", 19f, true))
         sum.addView(tv("Sisa yang dapat ditabung: ${money((masuk-keluar).coerceAtLeast(0))}", 16f))
-        val su = tv("Terakhir diperbarui: ${lastUpdate()}", 12f); su.setTextColor(grey)
+        val su = tv("Terakhir diperbarui: ${lastUpdate()}", 12f); su.setTextColor(Ds.mute)
         sum.addView(su)
         val ring = RingChart(this)
         ring.setTarget(if (masuk > 0) keluar.toFloat() / masuk else 0f)
@@ -438,15 +477,16 @@ class MainActivity : android.app.Activity() {
         root.addView(sum, mlp())
         root.addView(budgetGlance(snapshot(monthRange(), 1.0)), mlp())
 
-        root.addView(menuBtn("Tambah transaksi", R.drawable.ic_add) { showTransaction() }, mlp())
-        root.addView(menuBtn("Laporan, ringkasan & kategori", R.drawable.ic_chart) { showReport() }, mlp())
-        root.addView(menuBtn("Budget", R.drawable.ic_budget) { showBudget() }, mlp())
-        root.addView(menuBtn("Pengaturan", R.drawable.ic_settings) { showSettings() }, mlp())
-        root.addView(menuBtn("Reset data", R.drawable.ic_trash) {
+        // 6) tindakan berisiko dibuat tidak mencolok
+        val reset = tv("Reset data", 13f, true)
+        reset.setTextColor(Ds.bad); reset.gravity = Gravity.CENTER
+        reset.setPadding(0, dp(Ds.s4), 0, dp(Ds.s4))
+        reset.setOnClickListener {
             AlertDialog.Builder(this).setMessage("Hapus semua transaksi?")
                 .setPositiveButton("Hapus") { _, _ -> txs.clear(); persist(); recalc(); showDashboard() }
                 .setNegativeButton("Batal", null).show()
-        }, mlp())
+        }
+        root.addView(reset, LinearLayout.LayoutParams(-1, -2))
         show(scrolled(root), forward, animate)
     }
 
@@ -1937,6 +1977,179 @@ private class BarMeter(ctx: Context) : AnimatedView(ctx) {
         if (w > 0f) {
             rect.set(0f, 0f, maxOf(w, h), h)
             c.drawRoundRect(rect, rad, rad, fill)
+        }
+    }
+}
+
+// Token desain: satu sumber nilai untuk warna, spasi (kelipatan 4dp), radius, dan gerak
+private object Ds {
+    val brand = Color.rgb(79, 70, 229)
+    val violet = Color.rgb(124, 58, 237)
+    val deep = Color.rgb(30, 27, 75)
+    val accent = Color.rgb(14, 165, 233)
+    val ink = Color.rgb(15, 23, 42)
+    val mute = Color.rgb(100, 116, 139)
+    val good = Color.rgb(22, 163, 74)
+    val bad = Color.rgb(220, 38, 38)
+    const val s2 = 8
+    const val s3 = 12
+    const val s4 = 16
+    const val s5 = 20
+    const val rMd = 20
+    const val rLg = 28
+}
+
+// Spanduk bendera: tepi atas dan bawah bergelombang yang merambat dari tiang (kiri) ke ujung bebas (kanan).
+// Koin dolar dan teks ikut berayun mengikuti gelombang, selalu bergerak. onDraw tanpa alokasi objek.
+private class FlagHeader(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private val rad = 24 * d
+    private val amp = 6 * d
+    private val notch = 16 * d
+    private val seg = 28
+    private val body = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val coin = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glyph = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val drop = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val titleP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val subP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val topY = FloatArray(seg + 1)
+    private val botY = FloatArray(seg + 1)
+    private var title = CharArray(0)
+    private var sub = CharArray(0)
+    private var titleX = FloatArray(0)
+    private var subX = FloatArray(0)
+    private var t = 0f
+    private var anim: ValueAnimator? = null
+
+    init {
+        coin.shader = RadialGradient(-rad * 0.35f, -rad * 0.35f, rad * 1.5f,
+            Color.rgb(254, 240, 138), Color.rgb(217, 119, 6), Shader.TileMode.CLAMP)
+        ring.style = Paint.Style.STROKE; ring.strokeWidth = 2 * d; ring.color = Color.argb(170, 146, 64, 14)
+        glyph.textAlign = Paint.Align.CENTER; glyph.textSize = 28 * d; glyph.isFakeBoldText = true
+        glyph.color = Color.rgb(120, 53, 15)
+        drop.color = Color.argb(60, 0, 0, 0)
+        titleP.color = Color.WHITE; titleP.isFakeBoldText = true
+        titleP.setShadowLayer(3 * d, 0f, d, Color.argb(90, 0, 0, 0))
+        subP.color = Color.argb(225, 224, 231, 255)
+    }
+
+    fun setTexts(a: String, b: String) {
+        title = a.toCharArray(); sub = b.toCharArray()
+        titleX = FloatArray(title.size); subX = FloatArray(sub.size)
+        layoutText()
+        invalidate()
+    }
+
+    private fun layoutText() {
+        if (width <= 0 || title.isEmpty()) return
+        val avail = width - (20 * d + 2 * rad + 14 * d) - 124 * d
+        titleP.textSize = 28 * d
+        val tw = titleP.measureText(title, 0, title.size)
+        if (tw > avail && avail > 0f) titleP.textSize = maxOf(14 * d, 28 * d * avail / tw)
+        var x = 0f
+        for (i in title.indices) { titleX[i] = x; x += titleP.measureText(title, i, 1) }
+        subP.textSize = 12 * d
+        val sw = subP.measureText(sub, 0, sub.size)
+        if (sw > avail && avail > 0f) subP.textSize = maxOf(9 * d, 12 * d * avail / sw)
+        x = 0f
+        for (i in sub.indices) { subX[i] = x; x += subP.measureText(sub, i, 1) }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        body.shader = LinearGradient(0f, 0f, w.toFloat(), 0f,
+            intArrayOf(Color.rgb(79, 70, 229), Color.rgb(124, 58, 237), Color.rgb(14, 165, 233)), null, Shader.TileMode.CLAMP)
+        layoutText()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2600; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
+            addUpdateListener { t = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        anim?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    // pergeseran vertikal di posisi x: kecil dekat tiang, membesar menuju ujung bebas
+    private fun off(x: Float, w: Float): Float {
+        val u = x / w
+        return amp * (0.25f + 0.75f * u) * sin(6.2831855f * (u * 1.15f - t))
+    }
+
+    private fun slopeDeg(x: Float, w: Float): Float {
+        val x1 = minOf(x + 2f, w)
+        val x0 = maxOf(x - 2f, 0f)
+        return Math.toDegrees(Math.atan(((off(x1, w) - off(x0, w)) / (x1 - x0)).toDouble())).toFloat()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f) return
+        val padY = amp + 4 * d
+        val n = seg
+        for (i in 0..n) {
+            val o = off(w * i / n, w)
+            topY[i] = padY + o
+            botY[i] = h - padY + o
+        }
+        // badan bendera dengan ekor berlekuk
+        path.reset()
+        path.moveTo(0f, topY[0])
+        for (i in 1..n) path.lineTo(w * i / n, topY[i])
+        path.lineTo(w - notch, (topY[n] + botY[n]) / 2f)
+        for (i in n downTo 0) path.lineTo(w * i / n, botY[i])
+        path.close()
+        c.drawPath(path, body)
+        // kilau dan bayangan kain mengikuti kemiringan gelombang
+        for (i in 0 until n) {
+            val sl = (topY[i + 1] - topY[i]) / (w / n)
+            val a = (abs(sl) * 260f).toInt().coerceAtMost(70)
+            shade.color = if (sl > 0f) Color.argb(a, 0, 0, 0) else Color.argb(a, 255, 255, 255)
+            path.reset()
+            path.moveTo(w * i / n, topY[i]); path.lineTo(w * (i + 1) / n, topY[i + 1])
+            path.lineTo(w * (i + 1) / n, botY[i + 1]); path.lineTo(w * i / n, botY[i])
+            path.close()
+            c.drawPath(path, shade)
+        }
+        // logo koin dolar di pojok kiri atas, ikut berayun
+        val cx = 20 * d + rad
+        val cy = h / 2f + off(cx, w)
+        c.save()
+        c.translate(cx, cy)
+        c.rotate(slopeDeg(cx, w) * 1.4f)
+        c.drawCircle(1.5f * d, 3 * d, rad, drop)
+        c.drawCircle(0f, 0f, rad, coin)
+        c.drawCircle(0f, 0f, rad - 4 * d, ring)
+        c.drawText("$", 0f, -(glyph.ascent() + glyph.descent()) / 2f, glyph)
+        c.restore()
+        // judul dan sapaan: tiap huruf bergerak mengikuti gelombang
+        val tx0 = 20 * d + 2 * rad + 14 * d
+        val y1 = h / 2f
+        for (i in title.indices) {
+            val x = tx0 + titleX[i]
+            val o = off(x, w)
+            c.save(); c.rotate(slopeDeg(x, w), x, y1 + o)
+            c.drawText(title, i, 1, x, y1 + o, titleP)
+            c.restore()
+        }
+        val y2 = y1 + 17 * d
+        for (i in sub.indices) {
+            val x = tx0 + subX[i]
+            val o = off(x, w)
+            c.save(); c.rotate(slopeDeg(x, w), x, y2 + o)
+            c.drawText(sub, i, 1, x, y2 + o, subP)
+            c.restore()
         }
     }
 }
